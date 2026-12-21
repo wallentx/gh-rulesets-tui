@@ -1,0 +1,134 @@
+name: Release
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Existing tag to release (must match the workflow ref)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  VERSION: ${{ github.event.release.tag_name || inputs.version }}
+
+concurrency:
+  group: release-${{ github.event.release.tag_name || inputs.version }}
+  cancel-in-progress: false
+
+jobs:
+  gate:
+    name: make check
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Validate release tag
+        shell: bash
+        run: |
+          if [[ ! "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$ ]]; then
+            echo 'Expected a version tag such as v0.1.0 or v0.1.0-rc.1' >&2
+            exit 1
+          fi
+          if [[ "$GITHUB_REF" != "refs/tags/$VERSION" ]]; then
+            echo "Run the workflow from the requested tag with --ref $VERSION" >&2
+            exit 1
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ env.VERSION }}
+          persist-credentials: false
+      - name: Verify the release tag matches the attested commit
+        shell: bash
+        run: |
+          if [[ "$(git rev-parse HEAD)" != "$GITHUB_SHA" ]]; then
+            echo "The release tag no longer points to the workflow commit." >&2
+            exit 1
+          fi
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        id: setup-go
+        with:
+          go-version: '1.27.5'
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .tools/bin
+          key: ${{ runner.os }}-${{ runner.arch }}-tools-${{ steps.setup-go.outputs.go-version }}-${{ hashFiles('Makefile', 'go.mod') }}
+      - run: make check
+
+  build:
+    name: build ${{ matrix.goos }}/${{ matrix.goarch }}
+    needs: gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    strategy:
+      fail-fast: false
+      matrix:
+        goos: [linux, darwin, windows]
+        goarch: [amd64, arm64]
+        include:
+          - goos: android
+            goarch: arm64
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27.5'
+      - name: Compile extension
+        env:
+          RELEASE_GOOS: ${{ matrix.goos }}
+          RELEASE_GOARCH: ${{ matrix.goarch }}
+        run: make release RELEASE_GOOS="$RELEASE_GOOS" RELEASE_GOARCH="$RELEASE_GOARCH" VERSION="$VERSION"
+      - name: Attest build provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: dist/gh-rulesets-tui-*
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gh-rulesets-tui-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: dist/gh-rulesets-tui-*
+          if-no-files-found: error
+          compression-level: 0
+
+  publish:
+    name: publish release assets
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          pattern: gh-rulesets-tui-*
+          merge-multiple: true
+      - name: Verify asset names and generate checksums
+        working-directory: dist
+        shell: bash
+        run: |
+          sha256sum gh-rulesets-tui-{linux,darwin}-{amd64,arm64} \
+            gh-rulesets-tui-windows-{amd64,arm64}.exe gh-rulesets-tui-android-arm64 > checksums.txt
+      - name: Publish executables and checksums
+        working-directory: dist
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          if gh release view "$VERSION" >/dev/null; then
+            gh release upload "$VERSION" gh-rulesets-tui-* checksums.txt --clobber
+          else
+            flags=()
+            if [[ "$VERSION" == *-* ]]; then flags+=(--prerelease); fi
+            gh release create "$VERSION" --verify-tag --generate-notes "${flags[@]}" gh-rulesets-tui-* checksums.txt
+          fi

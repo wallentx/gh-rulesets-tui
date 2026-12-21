@@ -1,0 +1,26 @@
+added:
+  - head-branch: ['^(feat|feature|add)/']
+fixed:
+  - head-branch: ['^(fix|bugfix|hotfix)/']
+changed:
+  - head-branch: ['^(change|chore|refactor|perf)/']
+dependencies:
+  - head-branch: ['^dependabot/']
+ci:
+  - changed-files:
+      - any-glob-to-any-file: ['.github/**', 'Makefile']
+documentation:
+  - changed-files:
+      - any-glob-to-any-file: ['**/*.md', 'docs/**']
+tests:
+  - changed-files:
+      - any-glob-to-any-file: ['**/*_test.go']
+component:cli:
+  - changed-files:
+      - any-glob-to-any-file: ['cmd/**', 'internal/app/**']
+component:tui:
+  - changed-files:
+      - any-glob-to-any-file: ['internal/tui/**', 'internal/form/**', 'internal/demo/**']
+component:rulesets:
+  - changed-files:
+      - any-glob-to-any-file: ['internal/rules/**', 'internal/github/**']
