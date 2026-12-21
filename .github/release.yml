@@ -1,0 +1,10 @@
+changelog:
+  categories:
+    - title: Added
+      labels: [added, enhancement]
+    - title: Fixed
+      labels: [fixed, bug, security]
+    - title: Changed
+      labels: [changed, dependencies]
+    - title: Other
+      labels: ['*']
